@@ -52,6 +52,14 @@ def robots_txt() -> Response:
     return Response(content="User-agent: *\nAllow: /\n", media_type="text/plain")
 
 
+@app.get("/google24ab6f9d508af1dd.html")
+def google_verification() -> Response:
+    return Response(
+        content="google-site-verification: google24ab6f9d508af1dd.html",
+        media_type="text/html",
+    )
+
+
 @app.post("/api/convert/single")
 async def convert_single(file: UploadFile = File(...)) -> Response:
     filename = file.filename or "note.cnote"

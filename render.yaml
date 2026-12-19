@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: cnote2pdf
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: PYTHONPATH=src uvicorn web.app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health

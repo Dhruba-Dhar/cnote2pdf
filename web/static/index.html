@@ -330,6 +330,41 @@
       border-color: #fecaca;
     }
 
+    /* Progress Bar */
+    .progress-wrap {
+      display: none;
+      margin-top: 10px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+    .progress-wrap.visible { display: block; }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+      gap: 10px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--border);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, var(--accent) 0%, #0ea5e9 100%);
+      transition: width 0.2s ease;
+    }
+
     /* Preview & Editor Panels */
     .preview-wrap, .editor-wrap {
       margin-top: 18px;
@@ -703,6 +738,16 @@
         </div>
       </div>
 
+      <div id="progressWrap" class="progress-wrap" aria-live="polite">
+        <div class="progress-meta">
+          <span id="progressLabel">Preparing...</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="progressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
       <!-- Single PDF Preview -->
       <div id="previewWrap" class="preview-wrap">
         <div class="preview-header">
@@ -961,6 +1006,33 @@
       }
     }
 
+    let activeBatchSessionId = null;
+    const progressWrap = document.getElementById("progressWrap");
+    const progressLabel = document.getElementById("progressLabel");
+    const progressPct = document.getElementById("progressPct");
+    const progressFill = document.getElementById("progressFill");
+
+    function formatBytes(bytes) {
+      if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      if (bytes >= 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+      return `${bytes} B`;
+    }
+
+    function updateProgress(label, pct) {
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      progressWrap.classList.add("visible");
+      progressLabel.textContent = label;
+      progressPct.textContent = `${clamped}%`;
+      progressFill.style.width = `${clamped}%`;
+    }
+
+    function hideProgress() {
+      progressWrap.classList.remove("visible");
+      progressFill.style.width = "0%";
+      progressPct.textContent = "0%";
+    }
+
     cancelOpBtn.addEventListener("click", () => {
       if (activeController) {
         activeController.abort();
@@ -1003,9 +1075,11 @@
     function clearResults() {
       reportEl.innerHTML = "";
       actionsRightEl.innerHTML = "";
+      hideProgress();
       previewWrap.classList.remove("visible");
       editorWrap.classList.remove("visible");
       lastBatchZipBlob = null;
+      activeBatchSessionId = null;
       batchSourceFiles = {};
       batchPdfCache = {};
       if (activePreviewUrl) {
@@ -1025,39 +1099,64 @@
       previewWrap.classList.add("visible");
     }
 
-    function renderReport(items) {
-      reportEl.innerHTML = "";
-      let okCount = 0, errCount = 0, totalPages = 0;
-      for (const item of items) {
-        if (item.success) { okCount += 1; totalPages += item.pages || 0; }
-        else { errCount += 1; }
-        const li = document.createElement("li");
-        const left = document.createElement("span");
-        left.className = "path";
-        left.textContent = item.output ? `${item.source} -> ${item.output}` : item.source;
-        const right = document.createElement("div");
-        right.className = "btn-group";
-        const statusSpan = document.createElement("span");
-        statusSpan.className = item.success ? "ok" : "err";
-        const pageSuffix = item.pages ? ` (${item.pages}p)` : "";
-        statusSpan.textContent = item.success ? `Converted${pageSuffix}` : `Error: ${item.error}`;
-        right.appendChild(statusSpan);
+    function appendReportRow(item) {
+      const li = document.createElement("li");
+      const left = document.createElement("span");
+      left.className = "path";
+      left.textContent = item.output ? `${item.source} -> ${item.output}` : item.source;
+      const right = document.createElement("div");
+      right.className = "btn-group";
+      const statusSpan = document.createElement("span");
+      statusSpan.className = item.success ? "ok" : "err";
+      const pageSuffix = item.pages ? ` (${item.pages}p)` : "";
+      statusSpan.textContent = item.success ? `Converted${pageSuffix}` : `Error: ${item.error}`;
+      right.appendChild(statusSpan);
 
-        if (item.success && item.output) {
-          const prevBtn = document.createElement("button");
-          prevBtn.type = "button";
-          prevBtn.className = "btn";
-          prevBtn.textContent = "Preview";
-          prevBtn.addEventListener("click", () => previewBatchItem(item));
-          right.appendChild(prevBtn);
-        }
-
-        li.appendChild(left);
-        li.appendChild(right);
-        reportEl.appendChild(li);
+      if (item.success && item.output) {
+        const prevBtn = document.createElement("button");
+        prevBtn.type = "button";
+        prevBtn.className = "btn";
+        prevBtn.textContent = "Preview";
+        prevBtn.addEventListener("click", () => previewBatchItem(item));
+        right.appendChild(prevBtn);
       }
+
+      li.appendChild(left);
+      li.appendChild(right);
+      reportEl.appendChild(li);
+    }
+
+    function updateBatchSummaryBar(okCount, errCount, totalPages, downloadUrl) {
       actionsRightEl.innerHTML = "";
-      if (lastBatchZipBlob) {
+      if (downloadUrl && okCount > 0) {
+        const dlZipBtn = document.createElement("a");
+        dlZipBtn.className = "btn primary";
+        dlZipBtn.href = downloadUrl;
+        dlZipBtn.download = "converted_pdfs.zip";
+        dlZipBtn.style.textDecoration = "none";
+        dlZipBtn.textContent = "Download All (.zip)";
+        actionsRightEl.appendChild(dlZipBtn);
+
+        const shareZipBtn = document.createElement("button");
+        shareZipBtn.type = "button";
+        shareZipBtn.className = "btn";
+        shareZipBtn.textContent = "Share Folder (.zip)";
+        shareZipBtn.addEventListener("click", async () => {
+          const signal = beginOperation("Preparing ZIP for sharing...");
+          try {
+            const resp = await fetch(downloadUrl, { signal });
+            if (!resp.ok) { statusEl.textContent = "Failed to load ZIP for sharing."; return; }
+            const blob = await resp.blob();
+            openShareModal(blob, "converted_pdfs.zip", "application/zip");
+          } catch (err) {
+            if (err.name === "AbortError") return;
+            statusEl.textContent = `Error: ${err.message}`;
+          } finally {
+            endOperation(signal);
+          }
+        });
+        actionsRightEl.appendChild(shareZipBtn);
+      } else if (lastBatchZipBlob) {
         const dlZipBtn = document.createElement("button");
         dlZipBtn.type = "button";
         dlZipBtn.className = "btn primary";
@@ -1090,6 +1189,17 @@
       }
     }
 
+    function renderReport(items) {
+      reportEl.innerHTML = "";
+      let okCount = 0, errCount = 0, totalPages = 0;
+      for (const item of items) {
+        if (item.success) { okCount += 1; totalPages += item.pages || 0; }
+        else { errCount += 1; }
+        appendReportRow(item);
+      }
+      updateBatchSummaryBar(okCount, errCount, totalPages, null);
+    }
+
     async function previewBatchItem(item) {
       const outName = item.output.split("/").pop() || "note.pdf";
       if (batchPdfCache[item.output]) {
@@ -1102,7 +1212,10 @@
       const signal = beginOperation(`Loading preview for ${outName}...`);
       try {
         let res;
-        if (batchSourceFiles[item.source]) {
+        if (activeBatchSessionId) {
+          const url = `/api/batch/preview/${encodeURIComponent(activeBatchSessionId)}?entry_path=${encodeURIComponent(item.output)}`;
+          res = await fetch(url, { signal });
+        } else if (batchSourceFiles[item.source]) {
           const fd = new FormData();
           fd.append("file", batchSourceFiles[item.source]);
           res = await fetch("/api/convert/single", { method: "POST", body: fd, signal });
@@ -1166,22 +1279,85 @@
         statusEl.textContent = "No .cnote or .cnote.zip files found.";
         return;
       }
-      const signal = beginOperation(`Converting ${matching.length} note(s)...`);
-      const fd = new FormData();
-      for (const item of matching) {
-        batchSourceFiles[item.relPath] = item.file;
-        fd.append("files", item.file);
-        fd.append("relative_paths", item.relPath);
-      }
+
+      const totalBytes = matching.reduce((sum, item) => sum + (item.file.size || 0), 0);
+      let processedBytes = 0;
+      let okCount = 0;
+      let errCount = 0;
+      let totalPages = 0;
+
+      const signal = beginOperation(`Starting batch conversion (${matching.length} note(s), ${formatBytes(totalBytes)})...`);
+      updateProgress(`Preparing ${matching.length} file(s)...`, 0);
+
       try {
-        const res = await fetch("/api/convert/batch", { method: "POST", body: fd, signal });
-        if (!res.ok) { statusEl.textContent = `Batch failed: ${res.statusText}`; return; }
-        const blob = await res.blob();
-        lastBatchZipBlob = blob;
-        const reportHeader = res.headers.get("X-Conversion-Report");
-        if (reportHeader) renderReport(JSON.parse(reportHeader));
-        triggerDownload(blob, "converted_pdfs.zip");
-        statusEl.textContent = `Batch complete (${matching.length} file(s) processed) — click Preview on any file below.`;
+        const startRes = await fetch("/api/batch/start", { method: "POST", signal });
+        if (!startRes.ok) {
+          statusEl.textContent = `Failed to start batch session: ${startRes.statusText}`;
+          hideProgress();
+          return;
+        }
+        const { session_id } = await startRes.json();
+        activeBatchSessionId = session_id;
+        const downloadUrl = `/api/batch/download/${encodeURIComponent(session_id)}`;
+
+        for (let i = 0; i < matching.length; i++) {
+          if (signal.aborted) break;
+          const item = matching[i];
+          const pctBefore = totalBytes > 0 ? (processedBytes / totalBytes) * 100 : (i / matching.length) * 100;
+          statusEl.textContent = `Converting ${i + 1} / ${matching.length}: ${item.file.name}`;
+          updateProgress(
+            `File ${i + 1} of ${matching.length} (${formatBytes(processedBytes)} / ${formatBytes(totalBytes)}) — ${item.relPath}`,
+            pctBefore
+          );
+
+          const fd = new FormData();
+          fd.append("session_id", session_id);
+          fd.append("file", item.file);
+          fd.append("relative_path", item.relPath);
+
+          let row;
+          try {
+            const res = await fetch("/api/batch/add-file", { method: "POST", body: fd, signal });
+            if (!res.ok) {
+              row = { source: item.relPath, output: null, success: false, error: res.statusText || "Upload failed", pages: 0 };
+            } else {
+              row = await res.json();
+            }
+          } catch (err) {
+            if (err.name === "AbortError") {
+              statusEl.textContent = `Stopped after ${okCount} converted file(s). You can still download what finished.`;
+              updateBatchSummaryBar(okCount, errCount, totalPages, downloadUrl);
+              return;
+            }
+            row = { source: item.relPath, output: null, success: false, error: err.message, pages: 0 };
+          }
+
+          processedBytes += item.file.size || 0;
+          if (row.success) {
+            okCount += 1;
+            totalPages += row.pages || 0;
+          } else {
+            errCount += 1;
+          }
+          appendReportRow(row);
+          updateBatchSummaryBar(okCount, errCount, totalPages, downloadUrl);
+        }
+
+        updateProgress(
+          `Completed ${matching.length} file(s) (${formatBytes(totalBytes)})`,
+          100
+        );
+        if (okCount > 0) {
+          const a = document.createElement("a");
+          a.href = downloadUrl;
+          a.download = "converted_pdfs.zip";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          statusEl.textContent = `Batch complete (${okCount} / ${matching.length} converted) — click Preview on any file or Download All (.zip).`;
+        } else {
+          statusEl.textContent = `Batch finished with ${errCount} error(s).`;
+        }
       } catch (err) {
         if (err.name === "AbortError") return;
         statusEl.textContent = `Error: ${err.message}`;
@@ -1192,18 +1368,29 @@
 
     async function handleZipArchive(file) {
       clearResults();
-      const signal = beginOperation(`Processing archive ${file.name}...`);
+      const signal = beginOperation(`Processing archive ${file.name} (${formatBytes(file.size || 0)})...`);
+      updateProgress(`Uploading & streaming ${file.name} (${formatBytes(file.size || 0)})...`, 35);
       const fd = new FormData();
       fd.append("files", file);
       try {
         const res = await fetch("/api/convert/batch", { method: "POST", body: fd, signal });
-        if (!res.ok) { statusEl.textContent = `Archive failed: ${res.statusText}`; return; }
+        if (!res.ok) { statusEl.textContent = `Archive failed: ${res.statusText}`; hideProgress(); return; }
         const blob = await res.blob();
         lastBatchZipBlob = blob;
         const reportHeader = res.headers.get("X-Conversion-Report");
-        if (reportHeader) renderReport(JSON.parse(reportHeader));
+        const truncated = res.headers.get("X-Conversion-Report-Truncated");
+        if (reportHeader) {
+          renderReport(JSON.parse(reportHeader));
+        } else if (truncated) {
+          const total = Number(res.headers.get("X-Conversion-Total") || 0);
+          const succeeded = Number(res.headers.get("X-Conversion-Succeeded") || 0);
+          updateBatchSummaryBar(succeeded, Math.max(0, total - succeeded), 0, null);
+        }
+        updateProgress(`Completed ${file.name}`, 100);
         triggerDownload(blob, "converted_pdfs.zip");
-        statusEl.textContent = `Batch archive conversion complete — click Preview on any file below.`;
+        statusEl.textContent = reportHeader
+          ? `Batch archive conversion complete — click Preview on any file below.`
+          : `Batch archive conversion complete — downloaded converted_pdfs.zip.`;
       } catch (err) {
         if (err.name === "AbortError") return;
         statusEl.textContent = `Error: ${err.message}`;

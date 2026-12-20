@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import io
 import zipfile
 from dataclasses import dataclass, field
@@ -94,6 +95,64 @@ def convert_directory(input_dir: Path, output_dir: Path) -> BatchConversionRepor
     return report
 
 
+def convert_archive_file_to_zip(
+    in_zip_path: Path,
+    out_zip_path: Path,
+) -> BatchConversionReport:
+    """Stream-convert a ZIP archive on disk to a new ZIP on disk with minimal RAM usage.
+
+    Uses ZIP_STORED (PDFs are already deflate-compressed internally) and allowZip64=True
+    so archives from 100 MB to 1 GB+ convert quickly without exhausting memory.
+    """
+    report = BatchConversionReport()
+    with (
+        zipfile.ZipFile(in_zip_path, "r", allowZip64=True) as in_zf,
+        zipfile.ZipFile(
+            out_zip_path,
+            "w",
+            compression=zipfile.ZIP_STORED,
+            allowZip64=True,
+        ) as out_zf,
+    ):
+        for info in in_zf.infolist():
+            if info.is_dir():
+                continue
+            rel = Path(info.filename)
+            if not is_cnote_filename(rel.name):
+                continue
+            out_rel = to_pdf_relative_path(rel)
+            try:
+                raw_entry = in_zf.read(info.filename)
+                doc = parse_cnote_bytes(raw_entry)
+                del raw_entry
+                page_count = len(doc.pages)
+                pdf_bytes = render_document_to_pdf_bytes(doc)
+                del doc
+                out_zf.writestr(out_rel.as_posix(), pdf_bytes)
+                del pdf_bytes
+                report.results.append(
+                    FileConversionResult(
+                        source_rel_path=rel.as_posix(),
+                        output_rel_path=out_rel.as_posix(),
+                        success=True,
+                        page_count=page_count,
+                    )
+                )
+            except Exception as exc:
+                report.results.append(
+                    FileConversionResult(
+                        source_rel_path=rel.as_posix(),
+                        output_rel_path=None,
+                        success=False,
+                        error=str(exc),
+                    )
+                )
+            finally:
+                gc.collect()
+
+    return report
+
+
 def convert_archive_tree_bytes(archive_zip_bytes: bytes) -> tuple[bytes, BatchConversionReport]:
     """Convert a ZIP archive containing a nested folder hierarchy of .cnote / .cnote.zip
     files into a new ZIP archive containing the converted PDFs in the exact same hierarchy.
@@ -102,8 +161,8 @@ def convert_archive_tree_bytes(archive_zip_bytes: bytes) -> tuple[bytes, BatchCo
     out_buf = io.BytesIO()
 
     with (
-        zipfile.ZipFile(io.BytesIO(archive_zip_bytes), "r") as in_zf,
-        zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED) as out_zf,
+        zipfile.ZipFile(io.BytesIO(archive_zip_bytes), "r", allowZip64=True) as in_zf,
+        zipfile.ZipFile(out_buf, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as out_zf,
     ):
         for info in in_zf.infolist():
             if info.is_dir():
